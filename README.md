@@ -8,35 +8,35 @@
   <img src="https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white" alt="PostgreSQL 16">
   <img src="https://img.shields.io/badge/CDC-pgoutput-38bdf8" alt="pgoutput">
   <img src="https://img.shields.io/badge/license-MIT-52514e" alt="MIT">
-  <a href="https://github.com/silvano-moraes-de-souza/30-days-data-eng"><img src="https://img.shields.io/badge/30%20days-day%2003-0b0b0b" alt="30 Days of Data & Software Engineering"></a>
+  <a href="https://github.com/silvano-moraes-de-souza/30-days-data-eng"><img src="https://img.shields.io/badge/30%20dias-dia%2003-0b0b0b" alt="30 Dias de Dados e Engenharia de Software"></a>
 </p>
 
-> Four ways to copy only what changed from a PostgreSQL database: a timestamp watermark, two readings of a trigger log, and logical decoding of the write-ahead log. All four run against the same stream of inserts, updates, deletes and slow commits, and each one is scored row by row against the source.
+> Quatro formas de copiar só o que mudou num banco PostgreSQL: um watermark por timestamp, duas leituras de um log de trigger e decodificação lógica do write-ahead log. As quatro rodam contra o mesmo stream de inserts, updates, deletes e commits lentos, e cada uma é avaliada linha a linha contra a origem.
 
 <table>
 <tr>
-<td align="center"><b>0 rows wrong</b><br/>WAL and trigger queue after 24 cycles<br/>of deletes and slow commits</td>
-<td align="center"><b>11,684 ghosts</b><br/>deleted rows the watermark<br/>kept in the copy</td>
-<td align="center"><b>5x faster</b><br/>WAL sync 2.4 s vs full reload<br/>11.8 s on 2M rows</td>
-<td align="center"><b>2.2x</b><br/>faster WAL reads after letting<br/>the slot release old WAL</td>
+<td align="center"><b>0 linhas erradas</b><br/>WAL e fila de trigger depois de 24 ciclos<br/>de deletes e commits lentos</td>
+<td align="center"><b>11.684 fantasmas</b><br/>linhas apagadas que o watermark<br/>manteve na cópia</td>
+<td align="center"><b>5x mais rápido</b><br/>sincronização WAL de 2,4 s contra recarga<br/>completa de 11,8 s em 2M linhas</td>
+<td align="center"><b>2,2x</b><br/>leituras de WAL mais rápidas depois de deixar<br/>o slot liberar WAL antigo</td>
 </tr>
 </table>
 
-<sub>All numbers come from <a href="bench/run.py">bench/run.py</a> and <a href="results/">results/</a>.</sub>
+<sub>Todos os números vêm de <a href="bench/run.py">bench/run.py</a> e de <a href="results/">results/</a>.</sub>
 
-**Contents:** [Problem](#problem) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Results](#results) · [How it works](#how-it-works) · [Engineering decisions](#engineering-decisions) · [Tests](#tests) · [Limitations](#limitations)
+**Conteúdo:** [Problema](#problema) · [Arquitetura](#arquitetura) · [Quickstart](#quickstart) · [Resultados](#resultados) · [Como funciona](#como-funciona) · [Decisões de engenharia](#decisoes-de-engenharia) · [Testes](#testes) · [Limitações](#limitacoes)
 
-## Problem
+## Problema
 
-Copying a whole table every night stops working when the table gets big or the business wants fresher data. The usual next step is an incremental load: `WHERE updated_at > last_run`. It is simple and it runs, but it is wrong in three ways that no error message reports:
+Copiar uma tabela inteira toda noite deixa de funcionar quando a tabela cresce ou o negócio quer dados mais frescos. O próximo passo usual é uma carga incremental: `WHERE updated_at > last_run`. É simples e roda, mas erra de três formas que nenhuma mensagem de erro reporta:
 
-1. A deleted row is not returned by any query, so it stays in the copy forever.
-2. If an order goes from pending to shipped to delivered between two runs, the copy only ever sees delivered. Any "time spent in each status" metric is off.
-3. `updated_at DEFAULT now()` stores when the transaction *started*. A transaction that commits after the reader moved its watermark lands behind it and is never read.
+1. Uma linha apagada não é retornada por nenhuma consulta, então fica na cópia para sempre.
+2. Se um pedido passa de pending para shipped para delivered entre duas execuções, a cópia só vê delivered. Qualquer métrica de "tempo em cada status" sai errada.
+3. `updated_at DEFAULT now()` grava quando a transação *começou*. Uma transação que faz commit depois de o leitor mover seu watermark fica para trás dele e nunca é lida.
 
-Change data capture (CDC) exists to fix this. This project measures how much each approach loses.
+Change data capture (CDC) existe para corrigir isso. Este projeto mede quanto cada abordagem perde.
 
-## Architecture
+## Arquitetura
 
 ```mermaid
 flowchart LR
@@ -51,175 +51,175 @@ flowchart LR
     TGT --> V{verify<br/>vs source<br/>and truth}
 ```
 
-Source and target are separate databases, so every method only gets what it can read through a connection, as it would against a production system.
+Origem e destino são bancos separados, então cada método só recebe o que consegue ler por uma conexão, como seria contra um sistema em produção.
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/silvano-moraes-de-souza/postgres-cdc-pipeline
 cd postgres-cdc-pipeline
-docker compose up --build    # Postgres with wal_level=logical, then all four methods
+docker compose up --build    # Postgres com wal_level=logical, depois os quatro métodos
 ```
 
-Without Docker (Python 3.11 or 3.12, an embedded PostgreSQL 16 is started for the tests):
+Sem Docker (Python 3.11 ou 3.12, um PostgreSQL 16 embutido é iniciado para os testes):
 
 ```bash
 uv sync
-uv run pytest                                        # 27 tests against a real Postgres
+uv run pytest                                        # 27 testes contra um Postgres real
 uv run cdc-pipeline generate --scale 0.1 --out data/sf0.1
 export SOURCE_URL=postgresql://user:pass@localhost:5432/cdc_source
 export TARGET_URL=postgresql://user:pass@localhost:5432/cdc_target
 uv run cdc-pipeline compare --data data/sf0.1 --cycles 24
-uv run python -m bench.run                           # rebuilds results/ and the charts
+uv run python -m bench.run                           # reconstrói results/ e os gráficos
 ```
 
-## Results
+## Resultados
 
-Measured on a laptop (Intel 11th gen Tiger Lake, 6 cores, 24 GB RAM, Windows 11) against an embedded PostgreSQL 16 with `wal_level=logical`. Source and target are two databases on that server. Every JSON in [`results/`](results/) records the machine and the commit it ran on.
+Medido em um laptop (Intel Tiger Lake de 11ª geração, 6 núcleos, 24 GB de RAM, Windows 11) contra um PostgreSQL 16 embutido com `wal_level=logical`. Origem e destino são dois bancos nesse servidor. Cada JSON em [`results/`](results/) registra a máquina e o commit em que rodou.
 
-### Accuracy: who keeps an exact copy
+### Acurácia: quem mantém uma cópia exata
 
-Scale 1 source (100,000 orders and 100,000 payments), 24 cycles, seed 42, 2% of each cycle's orders in a late transaction. Over the run the simulator inserted 4,709 orders, made 12,682 status moves, hard-deleted 5,842 canceled orders and wrote 266 orders in slow transactions.
+Origem na escala 1 (100.000 pedidos e 100.000 pagamentos), 24 ciclos, seed 42, 2% dos pedidos de cada ciclo numa transação atrasada. Ao longo da execução o simulador inseriu 4.709 pedidos, fez 12.682 mudanças de status, apagou fisicamente 5.842 pedidos cancelados e escreveu 266 pedidos em transações lentas.
 
-| Method | Rows wrong | Stale | Ghosts | Status periods recorded | Missing periods |
+| Método | Linhas erradas | Desatualizadas | Fantasmas | Períodos de status registrados | Períodos perdidos |
 |---|---:|---:|---:|---:|---:|
-| `watermark` | 11,893 | 209 | 11,684 | 112,554 of 117,391 | 4,837 |
-| `trigger_seq` | 417 | 209 | 208 | 117,217 of 117,391 | 174 |
-| `trigger_queue` | **0** | 0 | 0 | 117,391 of 117,391 | 0 |
-| `wal` | **0** | 0 | 0 | 117,391 of 117,391 | 0 |
+| `watermark` | 11.893 | 209 | 11.684 | 112.554 de 117.391 | 4.837 |
+| `trigger_seq` | 417 | 209 | 208 | 117.217 de 117.391 | 174 |
+| `trigger_queue` | **0** | 0 | 0 | 117.391 de 117.391 | 0 |
+| `wal` | **0** | 0 | 0 | 117.391 de 117.391 | 0 |
 
-![Rows that differ from the source](docs/assets/accuracy_rows_wrong.png)
+![Linhas que diferem da origem](docs/assets/accuracy_rows_wrong.png)
 
-The watermark's 11,684 ghosts are exactly two per deleted order (the order and its payment): it never learns about a delete. Its 4,837 missing periods are the moves that happened twice between two reads. The 209 stale rows are the slow commits.
+Os 11.684 fantasmas do watermark são exatamente dois por pedido apagado (o pedido e seu pagamento): ele nunca fica sabendo de um delete. Seus 4.837 períodos perdidos são as mudanças que aconteceram duas vezes entre duas leituras. As 209 linhas desatualizadas são os commits lentos.
 
-`trigger_seq` is the interesting one. It has a log of every change and still ends with 417 wrong rows, all from slow commits: those rows were written with a lower `seq` than rows the reader had already passed. Reading the same log as a queue fixes it with no other change.
+O `trigger_seq` é o caso interessante. Ele tem um log de cada mudança e ainda termina com 417 linhas erradas, todas de commits lentos: essas linhas foram escritas com um `seq` menor do que linhas que o leitor já tinha ultrapassado. Ler o mesmo log como fila corrige isso sem mais nenhuma mudança.
 
-### Cost: one sync cycle against a full reload
+### Custo: um ciclo de sincronização contra uma recarga completa
 
-Median time of one cycle over 12 cycles (whiskers: min and max). Each cycle changes about 1% of the rows, which is a busy source.
+Tempo mediano de um ciclo sobre 12 ciclos (bigodes: mínimo e máximo). Cada ciclo muda cerca de 1% das linhas, o que é uma origem movimentada.
 
-| Scale (orders + payments) | `watermark` | `trigger_queue` | `wal` | `wal`, no snapshot record | Full reload |
+| Escala (pedidos + pagamentos) | `watermark` | `trigger_queue` | `wal` | `wal`, sem registro de snapshot | Recarga completa |
 |---|---:|---:|---:|---:|---:|
-| 0.1 (20k rows) | 9 ms | 14 ms | 50 ms | 52 ms | 107 ms |
-| 1 (200k rows) | 63 ms | 109 ms | 131 ms | 291 ms | 863 ms |
-| 10 (2M rows) | 989 ms | 1,995 ms | 2,381 ms | 3,093 ms | 11,803 ms |
+| 0.1 (20 mil linhas) | 9 ms | 14 ms | 50 ms | 52 ms | 107 ms |
+| 1 (200 mil linhas) | 63 ms | 109 ms | 131 ms | 291 ms | 863 ms |
+| 10 (2M linhas) | 989 ms | 1.995 ms | 2.381 ms | 3.093 ms | 11.803 ms |
 
-![Incremental vs full reload](docs/assets/incremental_vs_full_median_s.png)
+![Incremental vs recarga completa](docs/assets/incremental_vs_full_median_s.png)
 
-The watermark is the fastest because it applies about half as many changes: it only sees the last state of each row. At 2M rows the WAL reader keeps an exact copy in a fifth of the time of a reload.
+O watermark é o mais rápido porque aplica cerca de metade das mudanças: ele só vê o último estado de cada linha. Com 2M linhas o leitor de WAL mantém uma cópia exata em um quinto do tempo de uma recarga.
 
-The "no snapshot record" column is the same WAL reader without `pg_log_standby_snapshot()`. At scale 1 the slot held back 50 to 64 MB of WAL (measured with `pg_wal_lsn_diff(confirmed_flush_lsn, restart_lsn)`), all of it decoded on every read. With the record the backlog stayed around 2 MB and the cycle dropped from 291 to 131 ms. At scale 10 the gain is smaller in relative terms because applying 18,770 changes per cycle dominates.
+A coluna "sem registro de snapshot" é o mesmo leitor de WAL sem `pg_log_standby_snapshot()`. Na escala 1 o slot reteve 50 a 64 MB de WAL (medido com `pg_wal_lsn_diff(confirmed_flush_lsn, restart_lsn)`), tudo decodificado a cada leitura. Com o registro o acúmulo ficou em torno de 2 MB e o ciclo caiu de 291 para 131 ms. Na escala 10 o ganho é menor em termos relativos porque aplicar 18.770 mudanças por ciclo domina.
 
-### Cost on the source
+### Custo na origem
 
-Time for 24 cycles of the simulated writes on the scale 1 source, nothing else running, 5 runs each.
+Tempo de 24 ciclos das escritas simuladas na origem na escala 1, sem mais nada rodando, 5 execuções cada.
 
-| Capture installed | Runs (s) | Median |
+| Captura instalada | Execuções (s) | Mediana |
 |---|---|---:|
-| none | 1.41 to 1.66 | 1.56 s |
-| trigger log | 2.10 to 2.33 | 2.24 s (+44%) |
-| WAL slot and publication | 1.07 to 1.58 | 1.13 s |
+| nenhuma | 1,41 a 1,66 | 1,56 s |
+| log de trigger | 2,10 a 2,33 | 2,24 s (+44%) |
+| slot WAL e publicação | 1,07 a 1,58 | 1,13 s |
 
-![Source write overhead](docs/assets/source_write_overhead_median_s.png)
+![Sobrecarga de escrita na origem](docs/assets/source_write_overhead_median_s.png)
 
-The trigger log costs 44% more write time: every change writes a second row. The WAL case did not come out slower than no capture at all; its runs are spread more widely, so this benchmark shows no measurable cost. `wal_level=logical` itself is on in all three cases, since it is a server setting.
+O log de trigger custa 44% mais tempo de escrita: cada mudança grava uma segunda linha. O caso WAL não saiu mais lento do que sem captura nenhuma; suas execuções estão mais espalhadas, então este benchmark não mostra custo mensurável. O próprio `wal_level=logical` fica ligado nos três casos, já que é uma configuração do servidor.
 
-## How it works
+## Como funciona
 
-### The source keeps changing
+### A origem continua mudando
 
-[`simulate.py`](src/postgres_cdc_pipeline/simulate.py) loads a [ShopFlow](https://github.com/silvano-moraes-de-souza/shopflow-datagen) dataset (orders and payments) and then runs cycles. Each cycle adds new orders, moves orders through pending, shipped, delivered, canceled and returned (an order can take two steps in one cycle), and hard-deletes old canceled orders with their payments. Everything is seeded, so a run is repeatable.
+[`simulate.py`](src/postgres_cdc_pipeline/simulate.py) carrega um dataset [ShopFlow](https://github.com/silvano-moraes-de-souza/shopflow-datagen) (pedidos e pagamentos) e depois roda ciclos. Cada ciclo adiciona novos pedidos, move pedidos por pending, shipped, delivered, canceled e returned (um pedido pode dar dois passos num ciclo), e apaga fisicamente pedidos cancelados antigos com seus pagamentos. Tudo tem seed, então uma execução é repetível.
 
-### Slow commits are real
+### Commits lentos são reais
 
-A share of each cycle's orders is written by a second connection that opens its transaction first and commits only after the capture step has run. `now()` gives those rows an older `updated_at` and the trigger log gives them lower sequence numbers, the same as a slow request in production.
+Uma parte dos pedidos de cada ciclo é escrita por uma segunda conexão que abre sua transação primeiro e faz commit só depois de a etapa de captura ter rodado. `now()` dá a essas linhas um `updated_at` mais antigo e o log de trigger dá a elas números de sequência menores, igual a uma requisição lenta em produção.
 
-### The truth is counted while it is created
+### A verdade é contada enquanto é criada
 
-The simulator records every status period that really existed and every row it deleted. After the last cycle, [`verify.py`](src/postgres_cdc_pipeline/verify.py) compares an md5 of every row in source and target, and the SCD2 history row count with the true number of periods.
+O simulador registra cada período de status que realmente existiu e cada linha que apagou. Depois do último ciclo, [`verify.py`](src/postgres_cdc_pipeline/verify.py) compara um md5 de cada linha em origem e destino, e a contagem de linhas do histórico SCD2 com o número verdadeiro de períodos.
 
-### Four capture methods, one apply
+### Quatro métodos de captura, um apply
 
-Every method in [`capture.py`](src/postgres_cdc_pipeline/capture.py) returns the same `Change` records, so the target code is shared and the comparison is only about capture:
+Cada método em [`capture.py`](src/postgres_cdc_pipeline/capture.py) devolve os mesmos registros `Change`, então o código do destino é compartilhado e a comparação é só sobre captura:
 
-| Method | Reads | Position kept | What it cannot see |
+| Método | Lê | Posição mantida | O que não consegue ver |
 |---|---|---|---|
-| `watermark` | `WHERE updated_at > mark` | latest `updated_at` | deletes, intermediate states, slow commits |
-| `trigger_seq` | trigger log `WHERE seq > position` | highest `seq` read | slow commits: their `seq` was taken before the reader's position moved |
-| `trigger_queue` | `DELETE FROM cdc.change_log RETURNING *` | none needed | nothing measured; entries of an open transaction are invisible and taken next time |
-| `wal` | `pg_logical_slot_peek_binary_changes` with `pgoutput` | commit LSN | nothing measured; transactions arrive in commit order |
+| `watermark` | `WHERE updated_at > mark` | último `updated_at` | deletes, estados intermediários, commits lentos |
+| `trigger_seq` | log de trigger `WHERE seq > position` | maior `seq` lido | commits lentos: seu `seq` foi tomado antes de a posição do leitor avançar |
+| `trigger_queue` | `DELETE FROM cdc.change_log RETURNING *` | nenhuma necessária | nada medido; entradas de uma transação aberta ficam invisíveis e são tomadas na próxima |
+| `wal` | `pg_logical_slot_peek_binary_changes` com `pgoutput` | LSN de commit | nada medido; transações chegam em ordem de commit |
 
-### Decoding the WAL
+### Decodificando o WAL
 
-[`pgoutput.py`](src/postgres_cdc_pipeline/pgoutput.py) is a decoder for PostgreSQL's own logical replication protocol (Begin, Relation, Insert, Update, Delete, Commit), written against the [protocol docs](https://www.postgresql.org/docs/16/protocol-logicalrep-message-formats.html) and tested with hand-built messages. Nothing has to be installed on the server: `pgoutput` ships with PostgreSQL, the same one Debezium and native replication use.
+[`pgoutput.py`](src/postgres_cdc_pipeline/pgoutput.py) é um decodificador do protocolo de replicação lógica do próprio PostgreSQL (Begin, Relation, Insert, Update, Delete, Commit), escrito contra a [documentação do protocolo](https://www.postgresql.org/docs/16/protocol-logicalrep-message-formats.html) e testado com mensagens montadas à mão. Nada precisa ser instalado no servidor: `pgoutput` vem com o PostgreSQL, o mesmo que Debezium e a replicação nativa usam.
 
-### Applying safely
+### Aplicando com segurança
 
-[`apply.py`](src/postgres_cdc_pipeline/apply.py) upserts with a version check (`WHERE target.updated_at <= incoming.updated_at`), so replaying a batch or receiving an old version is harmless. The consumer position is written in the same transaction as the data. For `wal`, the slot is only advanced after the target commits; for `trigger_queue`, the `DELETE` on the log commits only after the target does. A crash in between means the batch is read again, never lost.
+[`apply.py`](src/postgres_cdc_pipeline/apply.py) faz upsert com verificação de versão (`WHERE target.updated_at <= incoming.updated_at`), então reexecutar um lote ou receber uma versão antiga é inofensivo. A posição do consumidor é escrita na mesma transação dos dados. Para `wal`, o slot só avança depois de o destino fazer commit; para `trigger_queue`, o `DELETE` no log só faz commit depois de o destino fazer. Uma queda no meio significa que o lote é lido de novo, nunca perdido.
 
-### Letting the slot release WAL
+### Deixando o slot liberar WAL
 
-A replication slot remembers `restart_lsn`, the point from which decoding has to start. It only moves forward when the decoder passes a running-transactions record, which PostgreSQL writes every 15 seconds or at a checkpoint. A sync that runs more often than that never passes one, so every read decoded all WAL written since the slot was created, including the initial load, and threw most of it away. Calling `pg_log_standby_snapshot()` after each advance writes that record on demand. The effect is measured in the results.
+Um replication slot lembra `restart_lsn`, o ponto a partir do qual a decodificação precisa começar. Ele só avança quando o decodificador passa por um registro de transações em andamento, que o PostgreSQL escreve a cada 15 segundos ou num checkpoint. Uma sincronização que roda com mais frequência do que isso nunca passa por um, então cada leitura decodificava todo o WAL escrito desde a criação do slot, incluindo a carga inicial, e jogava quase tudo fora. Chamar `pg_log_standby_snapshot()` depois de cada avanço escreve esse registro sob demanda. O efeito está medido nos resultados.
 
-### History
+### Histórico
 
-Order events of a batch become SCD2 periods (`valid_from`, `valid_to`) in event order, computed in Python and written with two `executemany` calls, so a move from pending to shipped to delivered in one batch still produces three periods.
+Eventos de pedido de um lote viram períodos SCD2 (`valid_from`, `valid_to`) em ordem de evento, computados em Python e escritos com duas chamadas `executemany`, então uma mudança de pending para shipped para delivered num mesmo lote ainda produz três períodos.
 
-## Engineering decisions
+## Decisões de engenharia
 
-| Decision | Alternative | Why |
+| Decisão | Alternativa | Motivo |
 |---|---|---|
-| Read the WAL through the SQL functions (`pg_logical_slot_peek_binary_changes` + `pg_replication_slot_advance`) | Streaming replication protocol | psycopg 3 does not speak the replication protocol. Peek + advance gives at-least-once delivery with plain SQL: the slot moves only after the target commits. |
-| `pgoutput` and a decoder written here | `wal2json` or `test_decoding` | `pgoutput` ships with every PostgreSQL 10+ server, so nothing has to be installed. `wal2json` needs an extension installed; `test_decoding` is a debugging plugin with a text format meant for humans. |
-| `pg_log_standby_snapshot()` after every advance | Wait for the server's own record every 15 s | Without it, `restart_lsn` never moved during a run and every read decoded the whole WAL since the slot was created (about 50 MB at scale 1, growing). See the results. |
-| Trigger log read as a queue (`DELETE ... RETURNING`) | Keep the log, remember the highest `seq` | A sequence value is taken when a row is written, not when it commits. The queue read measured 0 wrong rows; the `seq` position measured the misses. |
-| Version check in the upsert (`updated_at <=`) | Blind `ON CONFLICT DO UPDATE` | Makes redelivery and replays harmless, which at-least-once delivery requires. |
-| Source and target as separate databases | Two schemas in one database | Each method only gets what it can read over a connection. It also means WAL from the target shares the server; the benchmark says so in its notes. |
-| md5 of every row to compare | Row counts | Counts hide stale rows and ghosts that cancel each other out. |
+| Ler o WAL pelas funções SQL (`pg_logical_slot_peek_binary_changes` + `pg_replication_slot_advance`) | Protocolo de streaming de replicação | psycopg 3 não fala o protocolo de replicação. Peek + advance dá entrega at-least-once com SQL puro: o slot só avança depois de o destino fazer commit. |
+| `pgoutput` e um decodificador escrito aqui | `wal2json` ou `test_decoding` | `pgoutput` vem com todo servidor PostgreSQL 10+, então nada precisa ser instalado. `wal2json` precisa de uma extensão instalada; `test_decoding` é um plugin de depuração com formato de texto feito para humanos. |
+| `pg_log_standby_snapshot()` depois de cada avanço | Esperar o registro do próprio servidor a cada 15 s | Sem isso, `restart_lsn` nunca se movia durante uma execução e cada leitura decodificava todo o WAL desde a criação do slot (cerca de 50 MB na escala 1, crescendo). Veja os resultados. |
+| Log de trigger lido como fila (`DELETE ... RETURNING`) | Manter o log, lembrar o maior `seq` | Um valor de sequência é tomado quando uma linha é escrita, não quando ela faz commit. A leitura como fila mediu 0 linhas erradas; a posição por `seq` mediu as perdas. |
+| Verificação de versão no upsert (`updated_at <=`) | `ON CONFLICT DO UPDATE` cego | Torna reentregas e replays inofensivos, o que a entrega at-least-once exige. |
+| Origem e destino como bancos separados | Dois esquemas num mesmo banco | Cada método só recebe o que consegue ler por uma conexão. Também significa que o WAL do destino compartilha o servidor; o benchmark diz isso em suas notas. |
+| md5 de cada linha para comparar | Contagens de linhas | Contagens escondem linhas desatualizadas e fantasmas que se cancelam. |
 
-## Tests
+## Testes
 
-27 tests, run in CI on Python 3.11, 3.12 and 3.13 against PostgreSQL 16 started with `wal_level=logical`. Locally an embedded PostgreSQL (pgserver) is switched to logical WAL, so no Docker is needed.
+27 testes, rodados no CI em Python 3.11, 3.12 e 3.13 contra PostgreSQL 16 iniciado com `wal_level=logical`. Localmente um PostgreSQL embutido (pgserver) é mudado para WAL lógico, então Docker não é necessário.
 
-| File | What it proves |
+| Arquivo | O que prova |
 |---|---|
-| `test_methods.py` | `trigger_queue` and `wal` end with 0 wrong rows and an exact history under slow commits; `watermark` keeps exactly one ghost per deleted row; `trigger_seq` is exact without slow commits and wrong with them; replays and old versions change nothing; two moves in one batch give correct SCD2 periods; with the snapshot record the slot holds back less WAL, and correctness does not depend on it |
-| `test_pgoutput.py` | decoding of every message type used, relation reuse across transactions, LSN parsing |
-| `test_cli.py` | `compare`, `generate` and argument errors |
+| `test_methods.py` | `trigger_queue` e `wal` terminam com 0 linhas erradas e um histórico exato sob commits lentos; `watermark` mantém exatamente um fantasma por linha apagada; `trigger_seq` é exato sem commits lentos e errado com eles; replays e versões antigas não mudam nada; duas mudanças num lote dão períodos SCD2 corretos; com o registro de snapshot o slot retém menos WAL, e a correção não depende dele |
+| `test_pgoutput.py` | decodificação de cada tipo de mensagem usada, reaproveitamento de relação entre transações, parsing de LSN |
+| `test_cli.py` | `compare`, `generate` e erros de argumento |
 
-A `compose-e2e` job builds the image and runs the full comparison against a real `postgres:16-alpine` container.
+Um job `compose-e2e` constrói a imagem e roda a comparação completa contra um container `postgres:16-alpine` real.
 
-## Limitations
+## Limitações
 
-- Source and target run on the same server during the benchmarks, so the WAL the target writes is decoded (and skipped) by the slot too. Separate servers would make the `wal` numbers a bit lower.
-- `pg_log_standby_snapshot()` exists from PostgreSQL 16 and needs superuser or a grant. Without it the code falls back to the server's 15 s interval, which is fine for syncs that run less often than that.
-- A replication slot keeps WAL until it is advanced. If the consumer stops, the source disk fills up. Production needs `max_slot_wal_keep_size` and an alert on slot lag; neither is set up here.
-- The trigger log adds a write to every change on the source (measured above) and grows if nobody reads it.
-- Schema changes on the source are not handled: a new column reaches the decoder but not the target table.
-- A delete followed by a replay of an older upsert would bring the row back. It only happens if a batch is redelivered after the target applied a later delete; tombstones would fix it.
-- One consumer per method. Several consumers need one slot (or one log reader) each.
+- Origem e destino rodam no mesmo servidor durante os benchmarks, então o WAL que o destino escreve também é decodificado (e ignorado) pelo slot. Servidores separados deixariam os números de `wal` um pouco menores.
+- `pg_log_standby_snapshot()` existe a partir do PostgreSQL 16 e precisa de superusuário ou de um grant. Sem ele o código cai para o intervalo de 15 s do servidor, que serve para sincronizações menos frequentes do que isso.
+- Um replication slot retém WAL até ser avançado. Se o consumidor parar, o disco da origem enche. Produção precisa de `max_slot_wal_keep_size` e de um alerta de lag no slot; nenhum dos dois está configurado aqui.
+- O log de trigger adiciona uma escrita a cada mudança na origem (medido acima) e cresce se ninguém o ler.
+- Mudanças de esquema na origem não são tratadas: uma coluna nova chega ao decodificador mas não à tabela de destino.
+- Um delete seguido de um replay de um upsert mais antigo traria a linha de volta. Isso só acontece se um lote for reentregue depois de o destino aplicar um delete posterior; tombstones resolveriam.
+- Um consumidor por método. Vários consumidores precisam de um slot (ou um leitor de log) cada.
 
-## Project structure
+## Estrutura do projeto
 
 ```
 src/postgres_cdc_pipeline/
-  simulate.py    seeded change stream and ground truth
+  simulate.py    stream de mudanças com seed e verdade de referência
   capture.py     watermark, trigger_seq, trigger_queue, wal
-  pgoutput.py    logical replication protocol decoder
-  apply.py       versioned upsert, SCD2 history, full reload
-  verify.py      row-by-row comparison with the source
-  runner.py      one method, N cycles, scored
+  pgoutput.py    decodificador do protocolo de replicação lógica
+  apply.py       upsert versionado, histórico SCD2, recarga completa
+  verify.py      comparação linha a linha com a origem
+  runner.py      um método, N ciclos, avaliado
   cli.py         cdc-pipeline generate | run | compare
-  sql/           source schema, trigger log, target schema
-bench/           benchmarks, charts, embedded Postgres helper
-results/         benchmark output (JSON, with machine and commit)
+  sql/           esquema da origem, log de trigger, esquema do destino
+bench/           benchmarks, gráficos, helper de Postgres embutido
+results/         saída do benchmark (JSON, com máquina e commit)
 tests/
 ```
 
-## Part of the series
+## Parte da série
 
-Day 03 of [30 Days of Data & Software Engineering](https://github.com/silvano-moraes-de-souza/30-days-data-eng). Data from [shopflow-datagen](https://github.com/silvano-moraes-de-souza/shopflow-datagen) (day 00); the star schema of [ecommerce-data-pipeline](https://github.com/silvano-moraes-de-souza/ecommerce-data-pipeline) (day 01) is the kind of target this feeds.
+Dia 03 de [30 Dias de Dados e Engenharia de Software](https://github.com/silvano-moraes-de-souza/30-days-data-eng). Dados de [shopflow-datagen](https://github.com/silvano-moraes-de-souza/shopflow-datagen) (dia 00); o esquema estrela de [ecommerce-data-pipeline](https://github.com/silvano-moraes-de-souza/ecommerce-data-pipeline) (dia 01) é o tipo de destino que isso alimenta.
 
-## Author
+## Autor
 
-**Silvano Moraes de Souza** · [LinkedIn](https://www.linkedin.com/in/silvano-moraes-de-souza) · [Portfolio](https://silvanomsouza.vercel.app/)
+**Silvano Moraes de Souza** · [LinkedIn](https://www.linkedin.com/in/silvano-moraes-de-souza) · [Portfólio](https://silvanomsouza.vercel.app/)
