@@ -1,10 +1,10 @@
-## What changes
+## O que muda
 
-## Why
+## Por quê
 
-## How it was verified
+## Como foi verificado
 
-- [ ] `uv run pytest` passes
-- [ ] `uv run ruff check .` passes
-- [ ] Benchmark re-run if the change affects performance (`results/` updated)
-- [ ] README updated if behavior or numbers changed
+- [ ] `uv run pytest` passa
+- [ ] `uv run ruff check .` passa
+- [ ] Benchmark reexecutado se a mudança afeta desempenho (`results/` atualizado)
+- [ ] README atualizado se o comportamento ou os números mudaram
